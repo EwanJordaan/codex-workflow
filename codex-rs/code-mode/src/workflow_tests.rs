@@ -12,6 +12,15 @@ fn agent_api() -> WorkflowAgentApi {
     }
 }
 
+fn v2_agent_api() -> WorkflowAgentApi {
+    WorkflowAgentApi::V2 {
+        spawn_tool: "spawn_agent".to_string(),
+        wait_tool: "wait_agent".to_string(),
+        list_tool: "list_agents".to_string(),
+        interrupt_tool: "interrupt_agent".to_string(),
+    }
+}
+
 const SIMPLE_WORKFLOW: &str = r#"
 export const meta = {
   name: "simple",
@@ -20,6 +29,18 @@ export const meta = {
 
 return { received: args };
 "#;
+
+fn workflow_task_namespace(compiled: &str) -> &str {
+    let prefix = "const __workflowTaskNamespace = \"";
+    let remainder = compiled
+        .split_once(prefix)
+        .expect("compiled workflow should contain a task namespace")
+        .1;
+    remainder
+        .split_once('"')
+        .expect("task namespace should be a string")
+        .0
+}
 
 #[test]
 fn compile_injects_validated_metadata_args_and_isolated_body() {
@@ -46,6 +67,29 @@ fn compile_accepts_single_quoted_metadata() {
 
     assert!(compiled.contains("const args = undefined;"));
     assert!(compiled.contains(r#""name":"single""#));
+}
+
+#[test]
+fn compile_gives_each_v2_workflow_run_a_unique_agent_namespace() {
+    let first = compile_workflow_source(SIMPLE_WORKFLOW, /*args*/ None, &v2_agent_api())
+        .expect("first workflow should compile");
+    let second = compile_workflow_source(SIMPLE_WORKFLOW, /*args*/ None, &v2_agent_api())
+        .expect("second workflow should compile");
+    let first_namespace = workflow_task_namespace(&first);
+    let second_namespace = workflow_task_namespace(&second);
+
+    assert_ne!(first_namespace, second_namespace);
+    assert!(first_namespace.starts_with("workflow_"));
+    assert!(
+        first_namespace
+            .chars()
+            .all(|character| character.is_ascii_lowercase()
+                || character.is_ascii_digit()
+                || character == '_')
+    );
+    assert!(
+        first.contains("task_name: `${__workflowTaskNamespace}_agent_${__workflowAgentCount}`")
+    );
 }
 
 #[test]

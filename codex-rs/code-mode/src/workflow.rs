@@ -45,19 +45,30 @@ pub fn compile_workflow_source(
     .map_err(|err| format!("failed to serialize workflow metadata: {err}"))?;
     let body = serde_json::to_string(body)
         .map_err(|err| format!("failed to serialize workflow body: {err}"))?;
-    let (agent_api_version, spawn_tool, wait_tool, list_tool, stop_tool) = match agent_api {
-        WorkflowAgentApi::V1 {
-            spawn_tool,
-            wait_tool,
-            close_tool,
-        } => ("v1", spawn_tool, wait_tool, None, close_tool),
-        WorkflowAgentApi::V2 {
-            spawn_tool,
-            wait_tool,
-            list_tool,
-            interrupt_tool,
-        } => ("v2", spawn_tool, wait_tool, Some(list_tool), interrupt_tool),
-    };
+    let (agent_api_version, spawn_tool, wait_tool, list_tool, stop_tool, task_namespace) =
+        match agent_api {
+            WorkflowAgentApi::V1 {
+                spawn_tool,
+                wait_tool,
+                close_tool,
+            } => ("v1", spawn_tool, wait_tool, None, close_tool, None),
+            WorkflowAgentApi::V2 {
+                spawn_tool,
+                wait_tool,
+                list_tool,
+                interrupt_tool,
+            } => (
+                "v2",
+                spawn_tool,
+                wait_tool,
+                Some(list_tool),
+                interrupt_tool,
+                Some(format!(
+                    "workflow_{}",
+                    codex_protocol::ThreadId::new().to_string().replace('-', "")
+                )),
+            ),
+        };
     let agent_api_version = serde_json::to_string(agent_api_version)
         .map_err(|err| format!("failed to serialize workflow agent API: {err}"))?;
     let spawn_tool = serde_json::to_string(spawn_tool)
@@ -68,6 +79,8 @@ pub fn compile_workflow_source(
         .map_err(|err| format!("failed to serialize workflow list tool: {err}"))?;
     let stop_tool = serde_json::to_string(stop_tool)
         .map_err(|err| format!("failed to serialize workflow stop tool: {err}"))?;
+    let task_namespace = serde_json::to_string(&task_namespace)
+        .map_err(|err| format!("failed to serialize workflow task namespace: {err}"))?;
 
     Ok(format!(
         r#"const args = {args};
@@ -83,6 +96,7 @@ const __workflowSpawnAgent = __workflowTools[{spawn_tool}];
 const __workflowWaitAgent = __workflowTools[{wait_tool}];
 const __workflowListAgents = {list_tool} === null ? undefined : __workflowTools[{list_tool}];
 const __workflowStopAgent = __workflowTools[{stop_tool}];
+const __workflowTaskNamespace = {task_namespace};
 const __WorkflowPromise = Promise;
 const __objectEntries = Object.entries;
 const __objectValues = Object.values;
@@ -209,7 +223,7 @@ async function agent(prompt, options = {{}}) {{
           reasoning_effort: options.reasoningEffort,
         }})
       : await spawnAgent({{
-          task_name: `workflow_agent_${{__workflowAgentCount}}`,
+          task_name: `${{__workflowTaskNamespace}}_agent_${{__workflowAgentCount}}`,
           message,
           fork_turns: forkTurns,
           model: options.model,

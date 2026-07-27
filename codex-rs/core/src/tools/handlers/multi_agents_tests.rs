@@ -75,6 +75,22 @@ fn invocation(
     tool_name: &str,
     payload: ToolPayload,
 ) -> ToolInvocation {
+    invocation_with_source(
+        session,
+        turn,
+        tool_name,
+        payload,
+        crate::tools::context::ToolCallSource::Direct,
+    )
+}
+
+fn invocation_with_source(
+    session: Arc<crate::session::session::Session>,
+    turn: Arc<TurnContext>,
+    tool_name: &str,
+    payload: ToolPayload,
+    source: crate::tools::context::ToolCallSource,
+) -> ToolInvocation {
     let step_context = StepContext::for_test(Arc::clone(&turn));
     ToolInvocation {
         session,
@@ -84,7 +100,7 @@ fn invocation(
         tracker: Arc::new(Mutex::new(TurnDiffTracker::default())),
         call_id: "call-1".to_string(),
         tool_name: codex_tools::ToolName::plain(tool_name),
-        source: crate::tools::context::ToolCallSource::Direct,
+        source,
         payload,
     }
 }
@@ -1158,6 +1174,46 @@ async fn multi_agent_v2_spawn_returns_path_and_send_message_accepts_relative_pat
                         && communication.other_recipients.is_empty()
                         && communication.content.is_empty()
                         && communication.encrypted_content.as_deref() == Some("encrypted-spawn-message")
+                        && communication.trigger_turn
+            )
+    }));
+
+    let workflow_spawn_output = SpawnAgentHandlerV2::default()
+        .handle(invocation_with_source(
+            session.clone(),
+            turn.clone(),
+            "spawn_agent",
+            function_payload(json!({
+                "message": "workflow-spawn-message",
+                "task_name": "workflow_run_agent_1"
+            })),
+            crate::tools::context::ToolCallSource::CodeMode {
+                cell_id: "workflow-cell".to_string(),
+                runtime_tool_call_id: "runtime-call".to_string(),
+            },
+        ))
+        .await
+        .expect("code-mode spawn_agent should succeed");
+    let (content, _) = expect_text_output(workflow_spawn_output);
+    let workflow_spawn_result: SpawnAgentResult =
+        serde_json::from_str(&content).expect("workflow spawn result should parse");
+    let workflow_thread_id = session
+        .services
+        .agent_control
+        .resolve_agent_reference(
+            session.thread_id,
+            &turn.session_source,
+            &workflow_spawn_result.task_name,
+        )
+        .await
+        .expect("workflow task path should resolve");
+    assert!(manager.captured_ops().iter().any(|(id, op)| {
+        *id == workflow_thread_id
+            && matches!(
+                op,
+                Op::InterAgentCommunication { communication }
+                    if communication.content == "workflow-spawn-message"
+                        && communication.encrypted_content.is_none()
                         && communication.trigger_turn
             )
     }));
